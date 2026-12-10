@@ -1,11 +1,23 @@
-const express = require('express')
-const app = express()
-const port = 3000
+const express = require('express');
+const mongoose = require('mongoose');
+const path = require('path');
 
-app.get('/', (req, res) => {
-  res.send('Hello World!')
-})
+const app = express();
+const PORT = 3000;
 
-app.listen(port, () => {
-  console.log(`Example app listening on port ${port}`)
-})
+app.use(express.json());
+app.use(express.urlencoded({extended: true}));
+
+app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+
+mongoose.connect('mongodb://localhost:27017/football/db')
+.then(()=>console.log("Connected to MDB"))
+.catch((err)=>console.error("Error, MDB is not connected: ", err));
+
+app.get('/', (req, res)=>{
+res.send("Site is up");
+});
+
+app.listen(PORT, ()=>{
+  console.log(`Server is running on: http://localhost:${PORT}`);
+});
