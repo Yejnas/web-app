@@ -1,6 +1,7 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const path = require('path');
+const apiRoutes = require('./routes/api');
 
 const app = express();
 const PORT = 3000;
@@ -14,10 +15,10 @@ mongoose.connect('mongodb://localhost:27017/football/db')
 .then(()=>console.log("Connected to MDB"))
 .catch((err)=>console.error("Error, MDB is not connected: ", err));
 
-app.get('/', (req, res)=>{
-res.send("Site is up");
-});
+app.use('/api', apiRoutes);
+
 
 app.listen(PORT, ()=>{
   console.log(`Server is running on: http://localhost:${PORT}`);
 });
+
