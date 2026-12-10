@@ -2,10 +2,15 @@ const express = require('express');
 // Создаём мини-приложение для маршрутов, которое потом подключим в index.js
 const router = express.Router();
 
+
 // Импортируем модели и загрузчик картинок
+const Player = require('../models/Player');
+const Stat = require('../models/Stat');
 const User = require('../models/User');
 const Team = require('../models/Team');
 const upload = require('../middleware/upload');
+const Match = require('../models/Match');
+
 
 // ============================================================================
 // МОДУЛЬ 1: USER REGISTRATION MANAGEMENT (Регистрация пользователей)
@@ -113,6 +118,240 @@ router.delete('/teams/:id', async (req, res) => {
     }
 
     res.json({ message: 'Команда успешно удалена', deletedTeam });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+
+// ============================================================================
+// МОДУЛЬ 3: PLAYER MANAGEMENT (Управление игроками)
+// ============================================================================
+
+// 1. Создать профиль игрока (с загрузкой фото в поле 'photo')
+router.post('/players', upload.single('photo'), async (req, res) => {
+  try {
+    const { fullName, position, age, status, team } = req.body;
+    const photoPath = req.file ? `/uploads/${req.file.filename}` : '';
+
+    const player = new Player({
+      fullName,
+      position,
+      age,
+      status,
+      team, // Сюда передаём _id команды
+      photo: photoPath
+    });
+
+    await player.save();
+    res.status(201).json(player);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// 2. Получить всех игроков с данными об их команде
+router.get('/players', async (req, res) => {
+  try {
+    // .populate('team', 'name captain') заменяет ID команды на объект с её названием и капитаном
+    const players = await Player.find().populate('team', 'name captain');
+    res.json(players);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 3. Обновить статус игрока (например, травма 'Injured') или перевести в другую команду
+router.patch('/players/:id', async (req, res) => {
+  try {
+    const updatedPlayer = await Player.findByIdAndUpdate(
+      req.params.id,
+      req.body,
+      { new: true, runValidators: true }
+    );
+    if (!updatedPlayer) return res.status(404).json({ message: 'Игрок не найден' });
+    res.json(updatedPlayer);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ============================================================================
+// МОДУЛЬ 4: STATISTICS & VOTING (Статистика и голосование после матча)
+// ============================================================================
+
+// 1. Записать или обновить игровую статистику (голы, ассисты, наигранные часы)
+router.post('/stats', async (req, res) => {
+  try {
+    const { player, goals, assists, foothour } = req.body;
+
+    // Ищем статистику игрока; если её ещё нет — создаём новую (upsert: true)
+    const stat = await Stat.findOneAndUpdate(
+      { player },
+      { goals, assists, foothour },
+      { new: true, upsert: true, setDefaultsOnInsert: true }
+    );
+
+    res.status(201).json(stat);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// 2. Голосование за игрока после матча (расчёт средней оценки midpoint)
+router.post('/stats/:playerId/vote', async (req, res) => {
+  try {
+    // Превращаем присланную оценку в число
+    const rating = Number(req.body.rating);
+
+    // Проверяем, что оценка адекватная (от 1 до 10)
+    if (!rating || rating < 1 || rating > 10) {
+      return res.status(400).json({ message: 'Оценка должна быть числом от 1 до 10' });
+    }
+
+    // Ищем карточку статистики игрока, а если её ещё нет — создаём пустую заготовку
+    let stat = await Stat.findOne({ player: req.params.playerId });
+    if (!stat) {
+      stat = new Stat({ player: req.params.playerId });
+    }
+
+    // Прибавляем новый голос к общей сумме и увеличиваем счётчик голосов на 1
+    stat.totalRatingSum += rating;
+    stat.votesCount += 1;
+
+    // Считаем среднее и округляем до 2 знаков после запятой (например, 8.33)
+    stat.midpoint = Number((stat.totalRatingSum / stat.votesCount).toFixed(2));
+
+    await stat.save();
+
+    res.json({
+      message: 'Голос учтён!',
+      votesCount: stat.votesCount,
+      midpoint: stat.midpoint
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// 3. Получить всю статистику с именами игроков
+router.get('/stats', async (req, res) => {
+  try {
+    const stats = await Stat.find().populate('player', 'fullName position');
+    res.json(stats);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================================
+// МОДУЛЬ 5: INFOGRAPHICS DATA SERVICE (Данные для графиков на фронтенде)
+// ============================================================================
+router.get('/infographics', async (req, res) => {
+  try {
+    // aggregate() — это конвейер обработки данных прямо внутри MongoDB
+    const positionStats = await Stat.aggregate([
+      {
+        // Шаг 1 ($lookup): присоединяем данные из коллекции 'players' по совпадению ID
+        $lookup: {
+          from: 'players',        // Название коллекции в MongoDB (всегда во множественном числе)
+          localField: 'player',   // Поле в модели Stat
+          foreignField: '_id',    // Поле в модели Player
+          as: 'playerData'        // Имя временного массива, куда положится найденный игрок
+        }
+      },
+      // Шаг 2 ($unwind): разворачиваем массив playerData из одного элемента в обычный объект
+      { $unwind: '$playerData' },
+      {
+        // Шаг 3 ($group): группируем всех игроков по их позиции и считаем итоги
+        $group: {
+          _id: '$playerData.position',               // Группировка по полю position
+          totalGoals: { $sum: '$goals' },            // Сумма всех голов на этой позиции
+          totalAssists: { $sum: '$assists' },        // Сумма всех ассистов
+          totalHours: { $sum: '$foothour' },         // Сумма наигранных часов
+          avgRating: { $avg: '$midpoint' }           // Средняя оценка игроков этой позиции
+        }
+      }
+    ]);
+
+    res.json(positionStats);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================================
+// МОДУЛЬ 6: TOP PLAYERS RANKING SYSTEM (Рейтинг и ТОП-3 лучших игроков)
+// ============================================================================
+router.get('/top-players', async (req, res) => {
+  try {
+    // Получаем статистику всех игроков вместе с их именем, фото и позицией
+    const allStats = await Stat.find().populate('player', 'fullName position photo');
+
+    // Считаем общий рейтинг каждого игрока.
+    // Например: Гол = 3 очка, Ассист = 2 очка, Средняя оценка от игроков (midpoint) * 2
+    const rankedList = allStats
+      .filter(item => item.player !== null) // Защита на случай, если игрока удалили, а статистика осталась
+      .map(item => {
+        const ratingScore = (item.goals * 3) + (item.assists * 2) + (item.midpoint * 2);
+
+        return {
+          player: item.player,
+          goals: item.goals,
+          assists: item.assists,
+          foothour: item.foothour,
+          midpoint: item.midpoint,
+          ratingScore: Number(ratingScore.toFixed(2))
+        };
+      });
+
+    // Сортируем по убыванию: от самого высокого ratingScore к меньшему
+    rankedList.sort((a, b) => b.ratingScore - a.ratingScore);
+
+    // Оставляем только первых 3 игроков
+    const topThree = rankedList.slice(0, 3);
+
+    res.json(topThree);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================================
+// МОДУЛЬ 7: UPCOMING MATCHES MODULE (Расписание предстоящих матчей)
+// ============================================================================
+
+// 1. Добавить новый матч в расписание
+router.post('/matches', async (req, res) => {
+  try {
+    // Используем твои поля из Match.js: firstTeam, secondTeam, matchDate, place, announcement
+    const { firstTeam, secondTeam, matchDate, place, announcement } = req.body;
+
+    const match = new Match({
+      firstTeam,
+      secondTeam,
+      matchDate,
+      place,
+      announcement
+    });
+
+    await match.save();
+    res.status(201).json(match);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// 2. Получить только предстоящие матчи (от ближайшего к более поздним)
+router.get('/matches/upcoming', async (req, res) => {
+  try {
+    const now = new Date(); // Текущие дата и время
+
+    // { matchDate: { $gte: now } } — выбрать матчи, дата которых >= текущей
+    // .sort({ matchDate: 1 }) — отсортировать по возрастанию даты (ближайший матч первым)
+    const upcomingMatches = await Match.find({ matchDate: { $gte: now } }).sort({ matchDate: 1 });
+
+    res.json(upcomingMatches);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

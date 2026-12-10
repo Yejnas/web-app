@@ -1,7 +1,7 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const path = require('path');
-const apiRoutes = require('./routes/api');
+
 
 const app = express();
 const PORT = 3000;
@@ -11,7 +11,9 @@ app.use(express.urlencoded({extended: true}));
 
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
-mongoose.connect('mongodb://localhost:27017/football/db')
+const apiRoutes = require('./routes/api');
+
+mongoose.connect('mongodb+srv://sanzhartobataev1221_db_user:E4vc1a9WJXdgciHH@dabase.a67idsy.mongodb.net/')
 .then(()=>console.log("Connected to MDB"))
 .catch((err)=>console.error("Error, MDB is not connected: ", err));
 
