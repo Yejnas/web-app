@@ -10,40 +10,89 @@ const User = require('../models/User');
 const Team = require('../models/Team');
 const upload = require('../middleware/upload');
 const Match = require('../models/Match');
-
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const { verifyToken, isAdmin } = require('../middleware/auth');
 
 // ============================================================================
-// МОДУЛЬ 1: USER REGISTRATION MANAGEMENT (Регистрация пользователей)
+// МОДУЛЬ 1: USER REGISTRATION, LOGIN & ADMIN ACCESS
 // ============================================================================
+
+// 1. Регистрация с хешированием пароля
 router.post('/register', async (req, res) => {
   try {
-    // 1. Достаём поля из тела JSON-запроса
     const { username, email, password } = req.body;
 
-    // 2. Проверяем, что пользователь не прислал пустые поля
     if (!username || !email || !password) {
-      return res.status(400).json({ message: 'Заполните username, email и password' });
+      return res.status(400).json({ message: 'Enter username, email or password' });
     }
 
-    // 3. Ищем в базе, не занят ли этот email
     const existingUser = await User.findOne({ email });
     if (existingUser) {
-      return res.status(400).json({ message: 'Пользователь с таким email уже существует' });
+      return res.status(400).json({ message: 'THis email arl exist' });
     }
 
-    // 4. Создаём документ по чертежу User и сохраняем в MongoDB
-    const newUser = new User({ username, email, password });
+    // Генерируем "соль" и превращаем пароль "12345" в безопасный хеш "$2a$10$..."
+    const salt = await bcrypt.genSalt(10);
+    const hashedPassword = await bcrypt.hash(password, salt);
+
+    const newUser = new User({
+      username,
+      email,
+      password: hashedPassword // В базу сохраняем ТОЛЬКО зашифрованный пароль
+    });
+
     await newUser.save();
 
-    // 5. Отвечаем статусом 201 (Created)
     res.status(201).json({
-      message: 'Пользователь успешно зарегистрирован',
-      user: {
-        id: newUser._id,
-        username: newUser.username,
-        email: newUser.email
-      }
+      message: 'Successfully registered',
+      user: { id: newUser._id, username: newUser.username, email: newUser.email, role: newUser.role }
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 2. Вход (Login) и генерация JWT-токена
+router.post('/login', async (req, res) => {
+  try {
+    const { email, password } = req.body;
+
+    // Ищем пользователя по email
+    const user = await User.findOne({ email });
+    if (!user) {
+      return res.status(401).json({ message: 'Email or password is not correct' });
+    }
+
+    // Сравниваем введённый пароль с зашифрованным хешем из базы
+    const isMatch = await bcrypt.compare(password, user.password);
+    if (!isMatch) {
+      return res.status(401).json({ message: 'Email or password is not correct' });
+    }
+
+    // Создаём JWT-токен: зашиваем внутрь ID и роль пользователя, срок жизни — 24 часа
+    const token = jwt.sign(
+      { id: user._id, role: user.role },
+      process.env.JWT_SECRET,
+      { expiresIn: '24h' }
+    );
+
+    res.json({
+      message: 'Вход выполнен успешно',
+      token, // Отдаём токен клиенту
+      user: { id: user._id, username: user.username, role: user.role }
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 3. Просмотр всех зарегистрированных пользователей (ТОЛЬКО для админа)
+router.get('/users', isAdmin, async (req, res) => {
+  try {
+    // .select('-password') скрывает хеши паролей при выдаче списка
+    const users = await User.find().select('-password');
+    res.json(users);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -55,7 +104,7 @@ router.post('/register', async (req, res) => {
 
 // 1. CREATE — Создать команду + загрузить логотип
 // upload.single('logo') говорит Multer: "ищи файл в поле с именем 'logo'"
-router.post('/teams', upload.single('logo'), async (req, res) => {
+router.post('/teams',isAdmin, upload.single('logo'), async (req, res) => {
   try {
     // Текстовые поля из form-data попадают в req.body
     const { name, desc, captain } = req.body;
@@ -88,7 +137,7 @@ router.get('/teams', async (req, res) => {
 });
 
 // 3. UPDATE — Обновить данные команды по её ID (например, сменить капитана)
-router.put('/teams/:id', async (req, res) => {
+router.put('/teams/:id',isAdmin, async (req, res) => {
   try {
     // :id в адресе превращается в переменную req.params.id
     // { new: true } заставляет базу вернуть уже обновлённый объект, а не старый
@@ -109,7 +158,7 @@ router.put('/teams/:id', async (req, res) => {
 });
 
 // 4. DELETE — Удалить команду по её ID
-router.delete('/teams/:id', async (req, res) => {
+router.delete('/teams/:id',isAdmin, async (req, res) => {
   try {
     const deletedTeam = await Team.findByIdAndDelete(req.params.id);
 
@@ -128,32 +177,52 @@ router.delete('/teams/:id', async (req, res) => {
 // МОДУЛЬ 3: PLAYER MANAGEMENT (Управление игроками)
 // ============================================================================
 
-// 1. Создать профиль игрока (с загрузкой фото в поле 'photo')
-router.post('/players', upload.single('photo'), async (req, res) => {
+// Вспомогательная функция для превращения входных данных в массив уникальных позиций
+const parsePositions = (posInput) => {
+  if (!posInput) return [];
+  if (Array.isArray(posInput)) return [...new Set(posInput)];
   try {
-    const { fullName, position, age, status, team } = req.body;
+    // Если пришла JSON-строка '["LW", "ST"]'
+    const parsed = JSON.parse(posInput);
+    if (Array.isArray(parsed)) return [...new Set(parsed)];
+  } catch (e) {
+    // Если пришла строка через запятую 'LW, ST'
+    return [...new Set(posInput.split(',').map(p => p.trim()).filter(Boolean))];
+  }
+  return [posInput];
+};
+
+// 1. Create player profile
+router.post('/players', isAdmin, upload.single('photo'), async (req, res) => {
+  try {
+    // Достаём birthDate вместо age
+    const { fullName, position, birthDate, status, team } = req.body;
     const photoPath = req.file ? `/uploads/${req.file.filename}` : '';
+
+    const positionsArray = parsePositions(position);
 
     const player = new Player({
       fullName,
-      position,
-      age,
+      position: positionsArray,
+      birthDate, // Ожидаем строку формата "2004-05-15"
       status,
-      team, // Сюда передаём _id команды
+      team,
       photo: photoPath
     });
 
     await player.save();
-    res.status(201).json(player);
+    res.status(201).json({
+      message: 'Player created successfully',
+      player
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
 });
 
-// 2. Получить всех игроков с данными об их команде
+// 2. Get all players
 router.get('/players', async (req, res) => {
   try {
-    // .populate('team', 'name captain') заменяет ID команды на объект с её названием и капитаном
     const players = await Player.find().populate('team', 'name captain');
     res.json(players);
   } catch (err) {
@@ -161,16 +230,26 @@ router.get('/players', async (req, res) => {
   }
 });
 
-// 3. Обновить статус игрока (например, травма 'Injured') или перевести в другую команду
-router.patch('/players/:id', async (req, res) => {
+// 3. Update player profile
+router.patch('/players/:id', isAdmin, async (req, res) => {
   try {
+    const updateData = { ...req.body };
+    if (updateData.position) {
+      updateData.position = parsePositions(updateData.position);
+    }
+
     const updatedPlayer = await Player.findByIdAndUpdate(
       req.params.id,
-      req.body,
+      updateData,
       { new: true, runValidators: true }
     );
-    if (!updatedPlayer) return res.status(404).json({ message: 'Игрок не найден' });
-    res.json(updatedPlayer);
+    if (!updatedPlayer) {
+      return res.status(404).json({ message: 'Player not found' });
+    }
+    res.json({
+      message: 'Player updated successfully',
+      player: updatedPlayer
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -181,7 +260,7 @@ router.patch('/players/:id', async (req, res) => {
 // ============================================================================
 
 // 1. Записать или обновить игровую статистику (голы, ассисты, наигранные часы)
-router.post('/stats', async (req, res) => {
+router.post('/stats', isAdmin, async (req, res) => {
   try {
     const { player, goals, assists, foothour } = req.body;
 
@@ -199,7 +278,7 @@ router.post('/stats', async (req, res) => {
 });
 
 // 2. Голосование за игрока после матча (расчёт средней оценки midpoint)
-router.post('/stats/:playerId/vote', async (req, res) => {
+router.post('/stats/:playerId/vote',verifyToken, async (req, res) => {
   try {
     // Превращаем присланную оценку в число
     const rating = Number(req.body.rating);
@@ -262,6 +341,7 @@ router.get('/infographics', async (req, res) => {
       },
       // Шаг 2 ($unwind): разворачиваем массив playerData из одного элемента в обычный объект
       { $unwind: '$playerData' },
+      { $unwind: '$playerData.position' },
       {
         // Шаг 3 ($group): группируем всех игроков по их позиции и считаем итоги
         $group: {
@@ -318,14 +398,26 @@ router.get('/top-players', async (req, res) => {
 });
 
 // ============================================================================
-// МОДУЛЬ 7: UPCOMING MATCHES MODULE (Расписание предстоящих матчей)
+// МОДУЛЬ 7: UPCOMING MATCHES MODULE
 // ============================================================================
 
-// 1. Добавить новый матч в расписание
-router.post('/matches', async (req, res) => {
+// 1. Schedule a new match (Admin only)
+router.post('/matches', isAdmin, async (req, res) => {
   try {
-    // Используем твои поля из Match.js: firstTeam, secondTeam, matchDate, place, announcement
     const { firstTeam, secondTeam, matchDate, place, announcement } = req.body;
+
+    // Защита: команда не может играть сама с собой
+    if (firstTeam === secondTeam) {
+      return res.status(400).json({ message: 'A team cannot play against itself' });
+    }
+
+    // Проверяем, что обе команды существуют в базе данных
+    const teamA = await Team.findById(firstTeam);
+    const teamB = await Team.findById(secondTeam);
+
+    if (!teamA || !teamB) {
+      return res.status(404).json({ message: 'One or both teams were not found' });
+    }
 
     const match = new Match({
       firstTeam,
@@ -336,20 +428,30 @@ router.post('/matches', async (req, res) => {
     });
 
     await match.save();
-    res.status(201).json(match);
+
+    // Подгружаем названия и логотипы команд в ответ
+    const populatedMatch = await Match.findById(match._id)
+      .populate('firstTeam', 'name logo captain')
+      .populate('secondTeam', 'name logo captain');
+
+    res.status(201).json({
+      message: 'Match scheduled successfully',
+      match: populatedMatch
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
 });
 
-// 2. Получить только предстоящие матчи (от ближайшего к более поздним)
+// 2. Get all upcoming matches with populated team details
 router.get('/matches/upcoming', async (req, res) => {
   try {
-    const now = new Date(); // Текущие дата и время
+    const now = new Date();
 
-    // { matchDate: { $gte: now } } — выбрать матчи, дата которых >= текущей
-    // .sort({ matchDate: 1 }) — отсортировать по возрастанию даты (ближайший матч первым)
-    const upcomingMatches = await Match.find({ matchDate: { $gte: now } }).sort({ matchDate: 1 });
+    const upcomingMatches = await Match.find({ matchDate: { $gte: now } })
+      .sort({ matchDate: 1 })
+      .populate('firstTeam', 'name logo captain')
+      .populate('secondTeam', 'name logo captain');
 
     res.json(upcomingMatches);
   } catch (err) {
