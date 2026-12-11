@@ -1,6 +1,7 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const path = require('path');
+require('dotenv').config(); // Загружает переменные из файла .env в process.env
 
 
 const app = express();
@@ -13,7 +14,7 @@ app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
 const apiRoutes = require('./routes/api');
 
-mongoose.connect('mongodb+srv://sanzhartobataev1221_db_user:E4vc1a9WJXdgciHH@dabase.a67idsy.mongodb.net/')
+mongoose.connect('process.env.MONGO_URI')
 .then(()=>console.log("Connected to MDB"))
 .catch((err)=>console.error("Error, MDB is not connected: ", err));
 
