@@ -41,9 +41,32 @@ export const deleteTeam = async (id, token) => {
   return response.data;
 };
 
-export const loginAdmin = async (email, password) => {
-  const response = await api.post('/login', { email, password });
-  return response.data; // ожидаем, что сервер вернёт { token: "..." }
+// DELETE-запрос по ID
+export const deletePlayer = async (id, token) => {
+  const response = await api.delete(`/players/${id}`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  return response.data;
+};
+
+
+// POST-запрос для входа (получаем JWT-токен)
+export const loginAdmin = async (username, password) => {
+  const response = await api.post('/login', { username, password });
+  return response.data; // вернёт { message, token, user }
+};
+
+// POST-запрос для создания игрока с фото
+export const createPlayer = async (formData, token) => {
+  const response = await api.post('/players', formData, {
+    headers: {
+      'Content-Type': 'multipart/form-data',
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  return response.data;
 };
 
 export default api;
