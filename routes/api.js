@@ -56,12 +56,12 @@ router.post('/register', async (req, res) => {
 // 2. Вход (Login) и генерация JWT-токена
 router.post('/login', async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { username, password } = req.body;
 
     // Ищем пользователя по email
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ username });
     if (!user) {
-      return res.status(401).json({ message: 'Email or password is not correct' });
+      return res.status(401).json({ message: 'Name or password is not correct' });
     }
 
     // Сравниваем введённый пароль с зашифрованным хешем из базы
@@ -254,7 +254,20 @@ router.patch('/players/:id', isAdmin, async (req, res) => {
     res.status(400).json({ error: err.message });
   }
 });
+// 4. DELETE — Удалить игрока по её ID
+router.delete('/players/:id',isAdmin, async (req, res) => {
+  try {
+    const deletedPlayer = await Player.findByIdAndDelete(req.params.id);
 
+    if (!deletedPlayer) {
+      return res.status(404).json({ message: 'Player не найдена' });
+    }
+
+    res.json({ message: 'Player успешно удалена', deletedPlayer });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 // ============================================================================
 // МОДУЛЬ 4: STATISTICS & VOTING (Статистика и голосование после матча)
 // ============================================================================

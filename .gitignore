@@ -37,6 +37,7 @@ Thumbs.db
 # Cache
 .cache/
 .parcel-cache/
+uploads/
 
 # Runtime
 pids/
